@@ -7,11 +7,43 @@ v1.9 imported from the Rockchip Linux kernel github repo
 
 Modified to build as a standalone module for SDIO devices.
 
+**Note for kernel 7.0+:** This driver has been patched to compile against
+kernel 7.0.0.  The following changes were required and are already applied:
+- mac80211 API signature updates (`config`, `stop`, `set_rts_threshold`, …)
+- Channel context emulation stubs (required since kernel 6.9)
+- `del_timer_sync` → `timer_delete_sync`
+- `ccflags-y` for modern Kbuild
 
 ## Building:
 
-    make
-    sudo make install
+### Standalone build (out-of-tree module):
+
+```bash
+# KBUILD must point to a configured kernel source/build tree
+# ARCH and CROSS_COMPILE are needed for cross-compilation (e.g. arm64)
+make clean
+KBUILD=/path/to/kernel/source ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make
+sudo KBUILD=/path/to/kernel/source ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make install
+```
+
+For a native build on the target device:
+```bash
+KBUILD=/lib/modules/$(uname -r)/build make
+sudo make install
+```
+
+### As part of the kernel source tree:
+
+Copy this directory to `drivers/net/wireless/esp8089/` in the kernel tree
+and add `obj-$(CONFIG_ESP8089) += esp8089/` to the parent Makefile.
+
+## Installing on a target root filesystem (e.g. SD card / eMMC):
+
+```bash
+sudo KBUILD=/path/to/kernel/source ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+    make install DESTDIR=/mnt/target_rootfs
+sudo depmod -a -b /mnt/target_rootfs $(uname -r)
+```
 
 ## Using:
 

@@ -137,7 +137,11 @@ static int esp_op_start(struct ieee80211_hw *hw)
 	return 0;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+static void esp_op_stop(struct ieee80211_hw *hw, bool suspend)
+#else
 static void esp_op_stop(struct ieee80211_hw *hw)
+#endif
 {
 	struct esp_pub *epub;
 
@@ -351,7 +355,7 @@ static void esp_op_remove_interface(struct ieee80211_hw *hw,
 
 	if(evif->ap_up){
 		evif->beacon_interval = 0;
-		del_timer_sync(&evif->beacon_timer);
+		timer_delete_sync(&evif->beacon_timer);
 		evif->ap_up = false;
 	}
 	epub->vif = NULL;
@@ -537,7 +541,9 @@ static void init_beacon_timer(struct ieee80211_vif *vif)
 }
 */
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 29))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+static int esp_op_config(struct ieee80211_hw *hw, int changed, u32 changed_flags)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 29))
 static int esp_op_config(struct ieee80211_hw *hw, u32 changed)
 #else
 static int esp_op_config(struct ieee80211_hw *hw, struct ieee80211_conf *conf)
@@ -722,7 +728,7 @@ static void esp_op_bss_info_changed(struct ieee80211_hw *hw,
                     ) {
 				ESP_IEEE80211_DBG(ESP_DBG_TRACE, " %s AP disable beacon, interval is %d\n", __func__, info->beacon_int);
 				evif->beacon_interval = 0;
-				del_timer_sync(&evif->beacon_timer);
+				timer_delete_sync(&evif->beacon_timer);
 				sip_send_bss_info_update(epub, evif, (u8*)info->bssid, 2);
 				evif->ap_up = false;
 			}
@@ -1030,7 +1036,11 @@ static void esp_op_get_tkip_seq(struct ieee80211_hw *hw, u8 hw_key_idx,
 }
 #endif
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+static int esp_op_set_rts_threshold(struct ieee80211_hw *hw, int link_id, u32 value)
+#else
 static int esp_op_set_rts_threshold(struct ieee80211_hw *hw, u32 value)
+#endif
 {
         ESP_IEEE80211_DBG(ESP_DBG_TRACE, "%s enter \n", __func__);
 
@@ -1979,6 +1989,12 @@ static const struct ieee80211_ops esp_mac80211_ops = {
 #endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 34))
 	.flush = esp_op_flush,
+#endif
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+	/* Channel context emulation - required in newer kernels */
+	.add_chanctx = ieee80211_emulate_add_chanctx,
+	.remove_chanctx = ieee80211_emulate_remove_chanctx,
+	.change_chanctx = ieee80211_emulate_change_chanctx,
 #endif
 };
 

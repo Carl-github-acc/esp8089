@@ -265,7 +265,7 @@ static void sip_recalc_credit_release(struct esp_sip *sip)
 
 	if (atomic_read(&sip->credit_status) == RECALC_CREDIT_ENABLE) {
 		atomic_set(&sip->credit_status, RECALC_CREDIT_DISABLE);
-		del_timer_sync(&sip->credit_timer);
+		timer_delete_sync(&sip->credit_timer);
 	} else
 		esp_dbg(ESP_SHOW, "maybe bogus credit");
 }

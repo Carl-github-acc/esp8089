@@ -41,6 +41,7 @@ int esp_common_read(struct esp_pub *epub, u8 *buf, u32 len, int sync, bool norou
 		return sif_spi_read_nosync(epub, buf, len, NOT_DUMMYMODE, noround);
 #endif
 	}
+	return -ENOSYS;
 }
 
 
@@ -61,6 +62,7 @@ int esp_common_write(struct esp_pub *epub, u8 *buf, u32 len, int sync)
 		return sif_spi_write_nosync(epub, buf, len, NOT_DUMMYMODE);
 #endif
 	}
+	return -ENOSYS;
 }
 
 
@@ -81,6 +83,7 @@ int esp_common_read_with_addr(struct esp_pub *epub, u32 addr, u8 *buf, u32 len, 
 		return sif_spi_epub_read_mix_nosync(epub, addr, buf, len, NOT_DUMMYMODE);
 #endif
 	}
+	return -ENOSYS;
 
 }
 
@@ -102,6 +105,7 @@ int esp_common_write_with_addr(struct esp_pub *epub, u32 addr, u8 *buf, u32 len,
 		return sif_spi_epub_write_mix_nosync(epub, addr, buf, len, NOT_DUMMYMODE);
 #endif
 	}
+	return -ENOSYS;
 }
 
 int esp_common_readbyte_with_addr(struct esp_pub *epub, u32 addr, u8 *buf, int sync)
@@ -127,6 +131,7 @@ int esp_common_readbyte_with_addr(struct esp_pub *epub, u32 addr, u8 *buf, int s
 		return sif_spi_epub_read_mix_nosync(epub, addr, buf, 1, NOT_DUMMYMODE);
 #endif
 	}
+	return -ENOSYS;
 
 }
 
@@ -155,6 +160,7 @@ int esp_common_writebyte_with_addr(struct esp_pub *epub, u32 addr, u8 buf, int s
 		return sif_spi_epub_write_mix_nosync(epub, addr, &buf, 1, NOT_DUMMYMODE);
 #endif
 	}
+	return -ENOSYS;
 }
 
 int sif_read_reg_window(struct esp_pub *epub, unsigned int reg_addr, u8 *value)

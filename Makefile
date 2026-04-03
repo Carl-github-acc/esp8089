@@ -62,9 +62,14 @@ DKMS_PATH := /usr/src/$(PACKAGE_NAME)-$(PACKAGE_VERSION)/
 
 EXTRA_CFLAGS += -DDEBUG -DSIP_DEBUG -DFAST_TX_STATUS \
     -DKERNEL_IV_WAR -DRX_SENDUP_SYNC -DDEBUG_FS \
-    -DSIF_DSR_WAR -DHAS_INIT_DATA -DHAS_FW 
+    -DSIF_DSR_WAR -DHAS_INIT_DATA -DHAS_FW
 
 EXTRA_CFLAGS += -DESP_USE_SDIO
+
+# Also set ccflags-y for modern kbuild
+ccflags-y += -DDEBUG -DSIP_DEBUG -DFAST_TX_STATUS \
+    -DKERNEL_IV_WAR -DRX_SENDUP_SYNC -DDEBUG_FS \
+    -DSIF_DSR_WAR -DHAS_INIT_DATA -DHAS_FW -DESP_USE_SDIO
 
 ifdef ANDROID
 EXTRA_CFLAGS += -DANDROID
@@ -90,7 +95,7 @@ obj-m := $(MODNAME).o
 $(MODNAME)-objs := $(OBJS)
 
 config_check:
-	@if [ -z "$(CONFIG_WIRELESS_EXT)$(CONFIG_NET_RADIO)" ]; then \
+	@if [ -z "$(CONFIG_WIRELESS_EXT)$(CONFIG_NET_RADIO)$(CONFIG_CFG80211)$(CONFIG_MAC80211)" ]; then \
 		echo; echo; \
 		echo "*** WARNING: This kernel lacks wireless extensions."; \
 		echo "Wireless drivers will not work properly."; \
