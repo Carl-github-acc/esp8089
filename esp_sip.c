@@ -1934,15 +1934,10 @@ void sip_detach(struct esp_sip *sip)
                 sif_disable_target_interrupt(sip->epub);
 
                 atomic_set(&sip->state, SIP_STOP);
+                barrier();
 
                 /* disable irq here */
                 sif_disable_irq(sip->epub);
-                cancel_work_sync(&sip->rx_process_work);
-
-                skb_queue_purge(&sip->rxq);
-		mutex_destroy(&sip->rx_mtx);
-                cancel_work_sync(&sip->epub->sendup_work);
-                skb_queue_purge(&sip->epub->rxq);
 
 #ifdef ESP_NO_MAC80211
                 unregister_netdev(sip->epub->net_dev);
@@ -1953,8 +1948,15 @@ void sip_detach(struct esp_sip *sip)
                 }
 #endif
 
-                /* cancel all worker/timer */
+                /* cancel all workers AFTER unregistering from mac80211 */
+                cancel_work_sync(&sip->rx_process_work);
+                cancel_work_sync(&sip->epub->sendup_work);
+                cancel_delayed_work_sync(&sip->epub->scan_timeout_work);
                 cancel_work_sync(&sip->epub->tx_work);
+
+                skb_queue_purge(&sip->rxq);
+		mutex_destroy(&sip->rx_mtx);
+                skb_queue_purge(&sip->epub->rxq);
                 skb_queue_purge(&sip->epub->txq);
                 skb_queue_purge(&sip->epub->txdoneq);
 
