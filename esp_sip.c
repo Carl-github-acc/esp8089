@@ -357,7 +357,7 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 	if (first_pkt_len > remains_len) {
 		sip_recalc_credit_claim(sip, 0);
 		esp_dbg(ESP_DBG_ERROR, "first_pkt_len %d, whole pkt len %d\n", first_pkt_len, remains_len);
-		show_buf((u8 *)hdr, first_pkt_len);
+		show_buf((u8 *)hdr, min(remains_len, 64));
 		ESSERT(0);
                 goto _exit;
 	}
@@ -370,21 +370,21 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 		if (remains_len < sizeof(struct sip_hdr)) {
 			sip_recalc_credit_claim(sip, 0);
 			ESSERT(0);
-			show_buf((u8 *)hdr, 512);
+			show_buf(bufptr, remains_len);
                 	goto _exit;
 		}
 		
 		hdr = (struct sip_hdr *)bufptr;
-		if (hdr->len <= 0) {
+		if (hdr->len < sizeof(struct sip_hdr) || hdr->len > remains_len) {
 			sip_recalc_credit_claim(sip, 0);
-			show_buf((u8 *)hdr, 512);
+			show_buf((u8 *)hdr, min(remains_len, 64));
 			ESSERT(0);
 			goto _exit;
 		}
 
 		if((hdr->len & 3) != 0) {
 			sip_recalc_credit_claim(sip, 0);
-			show_buf((u8 *)hdr, 512);
+			show_buf((u8 *)hdr, min(remains_len, 64));
 			ESSERT(0);
                 	goto _exit;
 		}
@@ -392,7 +392,7 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 			sip_recalc_credit_claim(sip, 0);
 			esp_dbg(ESP_DBG_ERROR, "%s seq mismatch! got %u, expect %u\n", __func__, hdr->seq, sip->rxseq-1);
 			sip->rxseq = hdr->seq + 1;
-			show_buf(bufptr, 32);
+			show_buf(bufptr, min(remains_len, 32));
 			ESSERT(0);
 		}
 
@@ -457,8 +457,8 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 			esp_sip_dbg(ESP_DBG_TRACE, "%s rx ampdu total len %u\n", __func__, hdr->len);
 			if(skb->data != (u8 *)hdr) {
 				printk("%p %p\n", skb->data, hdr);
-				show_buf(skb->data, 512);
-				show_buf((u8 *)hdr, 512);
+				show_buf(skb->data, min_t(u32, skb->len, 64));
+				show_buf((u8 *)hdr, min(remains_len, 64));
 				ESSERT(0);
 				goto _exit;
 			}
@@ -1741,6 +1741,11 @@ static struct sk_buff * sip_parse_data_rx_info(struct esp_sip *sip, struct sk_bu
         } else
                 pkt_len  = buf_len - 3 + ((pkt_len_enc - 1) & 0x3);
         esp_dbg(ESP_DBG_TRACE, "%s pkt_len %u, pkt_len_enc %u!, delta %d \n", __func__, pkt_len, pkt_len_enc, pkt_len_enc - pkt_len);
+	if (pkt_len < 0 || pkt_len > pkt_len_enc || pkt_len > (int)skb->len) {
+		esp_dbg(ESP_DBG_ERROR, "%s bad length: pkt_len %d, pkt_len_enc %d, skb->len %u\n",
+			__func__, pkt_len, pkt_len_enc, skb->len);
+		return NULL;
+	}
         do {
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 39))
 #ifndef NO_WMM_DUMMY
