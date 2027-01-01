@@ -157,8 +157,8 @@ int sip_parse_events(struct esp_sip *sip, u8 *buf)
 
         case SIP_EVT_BOOTUP: {
            	struct sip_evt_bootup2 *bootup_evt = (struct sip_evt_bootup2 *)(buf + SIP_CTRL_HDR_LEN);
-		if (sip->rawbuf)
-                	kfree(sip->rawbuf);
+		kfree(sip->rawbuf);
+		sip->rawbuf = NULL;
 		
 		sip_post_init(sip, bootup_evt);
 		

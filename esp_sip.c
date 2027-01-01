@@ -207,18 +207,15 @@ static bool check_ac_tid(u8 *pkt, u8 ac, u8 tid)
         return false;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-static void sip_recalc_credit_timeout(unsigned long data)
-#else
-struct esp_sip *_gsip = NULL;
-static void sip_recalc_credit_timeout(struct timer_list *list)
-#endif
+/*
+ * No answer to the credit request within 2 s: ask again. This allocates memory
+ * with GFP_KERNEL, so it can not run from a timer. It uses esp_wkq, which runs
+ * one work at a time, so it never races with sip_rxq_process().
+ */
+static void sip_recalc_credit_timeout(struct work_struct *work)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-	struct esp_sip *sip = (struct esp_sip *)data;
-#else
-	struct esp_sip *sip = (struct esp_sip *)list->flags;
-#endif
+	struct esp_sip *sip = container_of(to_delayed_work(work),
+					   struct esp_sip, credit_work);
 
 	esp_dbg(ESP_DBG_ERROR, "rct");
 
@@ -228,32 +225,29 @@ static void sip_recalc_credit_timeout(struct timer_list *list)
 static void sip_recalc_credit_init(struct esp_sip *sip)
 {
 	atomic_set(&sip->credit_status, RECALC_CREDIT_DISABLE);  //set it disable
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-	init_timer(&sip->credit_timer);
-	sip->credit_timer.data = (unsigned long)sip;
-	sip->credit_timer.function = sip_recalc_credit_timeout;
-#else
-	_gsip = sip;
-	timer_setup(&sip->credit_timer, sip_recalc_credit_timeout, 0);
-#endif
 }
 
 static int sip_recalc_credit_claim(struct esp_sip *sip, int force)
 {
 	int ret;
 
+	/* commands go through the mac80211 workqueue, which only exists now */
+	if (atomic_read(&sip->state) != SIP_RUN)
+		return 0;
+
 	if (atomic_read(&sip->credit_status) == RECALC_CREDIT_ENABLE && force == 0)
 		return 1;
 
 	atomic_set(&sip->credit_status, RECALC_CREDIT_ENABLE);
+	/* try again if the abs_credit is not received, or can not be requested */
+	mod_delayed_work(sip->epub->esp_wkq, &sip->credit_work, msecs_to_jiffies(2000));
+
         ret = sip_send_recalc_credit(sip->epub);
 	if (ret) {
 		esp_dbg(ESP_DBG_ERROR, "%s error %d", __func__, ret);
 		return ret;
 	}
-	/*setup a timer for handle the abs_credit not receive */
-	mod_timer(&sip->credit_timer, jiffies + msecs_to_jiffies(2000));
-	
+
 	esp_dbg(ESP_SHOW, "rcc");
 
 	return ret;
@@ -265,7 +259,7 @@ static void sip_recalc_credit_release(struct esp_sip *sip)
 
 	if (atomic_read(&sip->credit_status) == RECALC_CREDIT_ENABLE) {
 		atomic_set(&sip->credit_status, RECALC_CREDIT_DISABLE);
-		timer_delete_sync(&sip->credit_timer);
+		cancel_delayed_work(&sip->credit_work);
 	} else
 		esp_dbg(ESP_SHOW, "maybe bogus credit");
 }
@@ -363,7 +357,7 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 	if (first_pkt_len > remains_len) {
 		sip_recalc_credit_claim(sip, 0);
 		esp_dbg(ESP_DBG_ERROR, "first_pkt_len %d, whole pkt len %d\n", first_pkt_len, remains_len);
-		show_buf((u8 *)hdr, first_pkt_len);
+		show_buf((u8 *)hdr, min(remains_len, 64));
 		ESSERT(0);
                 goto _exit;
 	}
@@ -376,21 +370,21 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 		if (remains_len < sizeof(struct sip_hdr)) {
 			sip_recalc_credit_claim(sip, 0);
 			ESSERT(0);
-			show_buf((u8 *)hdr, 512);
+			show_buf(bufptr, remains_len);
                 	goto _exit;
 		}
 		
 		hdr = (struct sip_hdr *)bufptr;
-		if (hdr->len <= 0) {
+		if (hdr->len < sizeof(struct sip_hdr) || hdr->len > remains_len) {
 			sip_recalc_credit_claim(sip, 0);
-			show_buf((u8 *)hdr, 512);
+			show_buf((u8 *)hdr, min(remains_len, 64));
 			ESSERT(0);
 			goto _exit;
 		}
 
 		if((hdr->len & 3) != 0) {
 			sip_recalc_credit_claim(sip, 0);
-			show_buf((u8 *)hdr, 512);
+			show_buf((u8 *)hdr, min(remains_len, 64));
 			ESSERT(0);
                 	goto _exit;
 		}
@@ -398,7 +392,7 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 			sip_recalc_credit_claim(sip, 0);
 			esp_dbg(ESP_DBG_ERROR, "%s seq mismatch! got %u, expect %u\n", __func__, hdr->seq, sip->rxseq-1);
 			sip->rxseq = hdr->seq + 1;
-			show_buf(bufptr, 32);
+			show_buf(bufptr, min(remains_len, 32));
 			ESSERT(0);
 		}
 
@@ -463,8 +457,8 @@ static bool sip_rx_pkt_process(struct esp_sip * sip, struct sk_buff *skb)
 			esp_sip_dbg(ESP_DBG_TRACE, "%s rx ampdu total len %u\n", __func__, hdr->len);
 			if(skb->data != (u8 *)hdr) {
 				printk("%p %p\n", skb->data, hdr);
-				show_buf(skb->data, 512);
-				show_buf((u8 *)hdr, 512);
+				show_buf(skb->data, min_t(u32, skb->len, 64));
+				show_buf((u8 *)hdr, min(remains_len, 64));
 				ESSERT(0);
 				goto _exit;
 			}
@@ -1434,6 +1428,9 @@ sip_txq_process(struct esp_pub *epub)
 	{
 		queued_back = 1;
 		tx_len = 0;
+		/* drop what was packed, or the next calls overflow the buffer */
+		sip->tx_aggr_write_ptr = sip->tx_aggr_buf;
+		sip->tx_tot_len = 0;
                 sip_after_write_pkts(sip);
 	}
 
@@ -1747,6 +1744,11 @@ static struct sk_buff * sip_parse_data_rx_info(struct esp_sip *sip, struct sk_bu
         } else
                 pkt_len  = buf_len - 3 + ((pkt_len_enc - 1) & 0x3);
         esp_dbg(ESP_DBG_TRACE, "%s pkt_len %u, pkt_len_enc %u!, delta %d \n", __func__, pkt_len, pkt_len_enc, pkt_len_enc - pkt_len);
+	if (pkt_len < 0 || pkt_len > pkt_len_enc || pkt_len > (int)skb->len) {
+		esp_dbg(ESP_DBG_ERROR, "%s bad length: pkt_len %d, pkt_len_enc %d, skb->len %u\n",
+			__func__, pkt_len, pkt_len_enc, skb->len);
+		return NULL;
+	}
         do {
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 39))
 #ifndef NO_WMM_DUMMY
@@ -1859,6 +1861,7 @@ struct esp_sip * sip_attach(struct esp_pub *epub)
         mutex_init(&sip->rx_mtx);
         skb_queue_head_init(&sip->rxq);
         INIT_WORK(&sip->rx_process_work, sip_rxq_process);
+	INIT_DELAYED_WORK(&sip->credit_work, sip_recalc_credit_timeout);
 
         sip->epub = epub;
 	atomic_set(&sip->noise_floor, -96);
@@ -1927,8 +1930,6 @@ void sip_detach(struct esp_sip *sip)
 	if (sip == NULL)
 		return ;
 
-        sip_free_init_ctrl_buf(sip);
-
         if (atomic_read(&sip->state) == SIP_RUN) {
 
                 sif_disable_target_interrupt(sip->epub);
@@ -1939,6 +1940,14 @@ void sip_detach(struct esp_sip *sip)
                 /* disable irq here */
                 sif_disable_irq(sip->epub);
 
+                /*
+                 * These two pass packets to mac80211 and queue tx_work on its
+                 * workqueue, so stop them while it is still registered. With
+                 * the irq released, nothing queues them again.
+                 */
+                cancel_work_sync(&sip->rx_process_work);
+                cancel_delayed_work_sync(&sip->credit_work);
+
 #ifdef ESP_NO_MAC80211
                 unregister_netdev(sip->epub->net_dev);
                 wiphy_unregister(sip->epub->wdev->wiphy);
@@ -1948,9 +1957,10 @@ void sip_detach(struct esp_sip *sip)
                 }
 #endif
 
-                /* cancel all workers AFTER unregistering from mac80211 */
-                cancel_work_sync(&sip->rx_process_work);
+                /* cancel the other workers AFTER unregistering from mac80211 */
+#ifndef RX_SENDUP_SYNC
                 cancel_work_sync(&sip->epub->sendup_work);
+#endif
                 cancel_delayed_work_sync(&sip->epub->scan_timeout_work);
                 cancel_work_sync(&sip->epub->tx_work);
 
@@ -1975,16 +1985,17 @@ void sip_detach(struct esp_sip *sip)
                 atomic_set(&sip->state, SIP_STOP);
                 sif_disable_irq(sip->epub);
 
-                if (sip->rawbuf)
-                        kfree(sip->rawbuf);
+                cancel_work_sync(&sip->rx_process_work);
+                cancel_delayed_work_sync(&sip->credit_work);
+                skb_queue_purge(&sip->rxq);
+		mutex_destroy(&sip->rx_mtx);
+#ifndef RX_SENDUP_SYNC
+                cancel_work_sync(&sip->epub->sendup_work);
+#endif
+                skb_queue_purge(&sip->epub->rxq);
 
-                if (atomic_read(&sip->state) == SIP_SEND_INIT) {
-                        cancel_work_sync(&sip->rx_process_work);
-                        skb_queue_purge(&sip->rxq);
-			mutex_destroy(&sip->rx_mtx);
-                        cancel_work_sync(&sip->epub->sendup_work);
-                        skb_queue_purge(&sip->epub->rxq);
-                }
+                kfree(sip->rawbuf);
+                sip->rawbuf = NULL;
 
 #ifdef ESP_NO_MAC80211
                 unregister_netdev(sip->epub->net_dev);
@@ -1998,6 +2009,7 @@ void sip_detach(struct esp_sip *sip)
         } else
                 esp_dbg(ESP_DBG_ERROR, "%s wrong state %d\n", __func__, atomic_read(&sip->state));
 
+        sip_free_init_ctrl_buf(sip);
         kfree(sip);
 }
 
