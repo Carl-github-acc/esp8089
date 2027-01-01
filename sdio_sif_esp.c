@@ -68,6 +68,26 @@ void mmc_force_detect_change(struct mmc_host *host, unsigned long delay,
 }
 #endif
 
+/*
+ * Polling is only needed to find the chip again after it has restarted. Each
+ * poll sends a command to the card and removes it if that fails once, so do
+ * not poll while wifi is in use.
+ */
+static void esp_stop_polling(struct mmc_host *host)
+{
+	host->caps &= ~MMC_CAP_NEEDS_POLL;
+}
+
+/* Let the mmc core find the chip again, so that the module can be reloaded */
+static void esp_resume_polling(struct mmc_host *host)
+{
+	/* the host itself is being removed */
+	if (host->rescan_disable)
+		return;
+
+	mmc_force_detect_change(host, msecs_to_jiffies(100), true);
+}
+
 static struct semaphore esp_powerup_sem;
 
 static enum esp_sdio_state sif_sdio_state;
@@ -562,6 +582,14 @@ static int esp_sdio_probe(struct sdio_func *func, const struct sdio_device_id *i
 #endif
 
 	} else {
+		/*
+		 * The chip was lost and has been detected again. The state from
+		 * the first init is gone, only a module reload can restart it.
+		 */
+		if (sif_sctrl == NULL) {
+			esp_dbg(ESP_DBG_ERROR, "chip detected again, reload the module to use it\n");
+			return -ENODEV;
+		}
 		sctrl = sif_sctrl;
 		sif_sctrl = NULL;
 		epub = sctrl->epub;
@@ -633,6 +661,8 @@ static int esp_sdio_probe(struct sdio_func *func, const struct sdio_device_id *i
 		mmc_force_detect_change(host, msecs_to_jiffies(100), true);
 
 		up(&esp_powerup_sem);
+	} else if (sif_sdio_state == ESP_SDIO_STATE_SECOND_INIT) {
+		esp_stop_polling(host);
 	}
 
         return err;
@@ -666,6 +696,7 @@ _err_second_init:
 static void esp_sdio_remove(struct sdio_func *func) 
 {
         struct esp_sdio_ctrl *sctrl = NULL;
+	struct mmc_host *host = func->card->host;
 
 	esp_dbg(ESP_SHOW, "%s enter\n", __func__);
 
@@ -722,7 +753,10 @@ static void esp_sdio_remove(struct sdio_func *func)
         } while (0);
         
 	sdio_set_drvdata(func,NULL);
-	
+
+	if (sif_sdio_state != ESP_SDIO_STATE_FIRST_NORMAL_EXIT)
+		esp_resume_polling(host);
+
         esp_dbg(ESP_DBG_TRACE, "eagle sdio remove complete\n");
 }
 
