@@ -1428,6 +1428,9 @@ sip_txq_process(struct esp_pub *epub)
 	{
 		queued_back = 1;
 		tx_len = 0;
+		/* drop what was packed, or the next calls overflow the buffer */
+		sip->tx_aggr_write_ptr = sip->tx_aggr_buf;
+		sip->tx_tot_len = 0;
                 sip_after_write_pkts(sip);
 	}
 
