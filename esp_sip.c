@@ -1922,8 +1922,6 @@ void sip_detach(struct esp_sip *sip)
 	if (sip == NULL)
 		return ;
 
-        sip_free_init_ctrl_buf(sip);
-
         if (atomic_read(&sip->state) == SIP_RUN) {
 
                 sif_disable_target_interrupt(sip->epub);
@@ -1933,6 +1931,13 @@ void sip_detach(struct esp_sip *sip)
 
                 /* disable irq here */
                 sif_disable_irq(sip->epub);
+
+                /*
+                 * These two pass packets to mac80211 and queue tx_work on its
+                 * workqueue, so stop them while it is still registered. With
+                 * the irq released, nothing queues them again.
+                 */
+                cancel_work_sync(&sip->rx_process_work);
                 cancel_delayed_work_sync(&sip->credit_work);
 
 #ifdef ESP_NO_MAC80211
@@ -1944,9 +1949,10 @@ void sip_detach(struct esp_sip *sip)
                 }
 #endif
 
-                /* cancel all workers AFTER unregistering from mac80211 */
-                cancel_work_sync(&sip->rx_process_work);
+                /* cancel the other workers AFTER unregistering from mac80211 */
+#ifndef RX_SENDUP_SYNC
                 cancel_work_sync(&sip->epub->sendup_work);
+#endif
                 cancel_delayed_work_sync(&sip->epub->scan_timeout_work);
                 cancel_work_sync(&sip->epub->tx_work);
 
@@ -1970,18 +1976,18 @@ void sip_detach(struct esp_sip *sip)
                 sif_disable_target_interrupt(sip->epub);
                 atomic_set(&sip->state, SIP_STOP);
                 sif_disable_irq(sip->epub);
+
+                cancel_work_sync(&sip->rx_process_work);
                 cancel_delayed_work_sync(&sip->credit_work);
+                skb_queue_purge(&sip->rxq);
+		mutex_destroy(&sip->rx_mtx);
+#ifndef RX_SENDUP_SYNC
+                cancel_work_sync(&sip->epub->sendup_work);
+#endif
+                skb_queue_purge(&sip->epub->rxq);
 
-                if (sip->rawbuf)
-                        kfree(sip->rawbuf);
-
-                if (atomic_read(&sip->state) == SIP_SEND_INIT) {
-                        cancel_work_sync(&sip->rx_process_work);
-                        skb_queue_purge(&sip->rxq);
-			mutex_destroy(&sip->rx_mtx);
-                        cancel_work_sync(&sip->epub->sendup_work);
-                        skb_queue_purge(&sip->epub->rxq);
-                }
+                kfree(sip->rawbuf);
+                sip->rawbuf = NULL;
 
 #ifdef ESP_NO_MAC80211
                 unregister_netdev(sip->epub->net_dev);
@@ -1995,6 +2001,7 @@ void sip_detach(struct esp_sip *sip)
         } else
                 esp_dbg(ESP_DBG_ERROR, "%s wrong state %d\n", __func__, atomic_read(&sip->state));
 
+        sip_free_init_ctrl_buf(sip);
         kfree(sip);
 }
 
