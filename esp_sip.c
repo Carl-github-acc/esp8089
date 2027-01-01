@@ -207,18 +207,15 @@ static bool check_ac_tid(u8 *pkt, u8 ac, u8 tid)
         return false;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-static void sip_recalc_credit_timeout(unsigned long data)
-#else
-struct esp_sip *_gsip = NULL;
-static void sip_recalc_credit_timeout(struct timer_list *list)
-#endif
+/*
+ * No answer to the credit request within 2 s: ask again. This allocates memory
+ * with GFP_KERNEL, so it can not run from a timer. It uses esp_wkq, which runs
+ * one work at a time, so it never races with sip_rxq_process().
+ */
+static void sip_recalc_credit_timeout(struct work_struct *work)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-	struct esp_sip *sip = (struct esp_sip *)data;
-#else
-	struct esp_sip *sip = (struct esp_sip *)list->flags;
-#endif
+	struct esp_sip *sip = container_of(to_delayed_work(work),
+					   struct esp_sip, credit_work);
 
 	esp_dbg(ESP_DBG_ERROR, "rct");
 
@@ -228,32 +225,29 @@ static void sip_recalc_credit_timeout(struct timer_list *list)
 static void sip_recalc_credit_init(struct esp_sip *sip)
 {
 	atomic_set(&sip->credit_status, RECALC_CREDIT_DISABLE);  //set it disable
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
-	init_timer(&sip->credit_timer);
-	sip->credit_timer.data = (unsigned long)sip;
-	sip->credit_timer.function = sip_recalc_credit_timeout;
-#else
-	_gsip = sip;
-	timer_setup(&sip->credit_timer, sip_recalc_credit_timeout, 0);
-#endif
 }
 
 static int sip_recalc_credit_claim(struct esp_sip *sip, int force)
 {
 	int ret;
 
+	/* commands go through the mac80211 workqueue, which only exists now */
+	if (atomic_read(&sip->state) != SIP_RUN)
+		return 0;
+
 	if (atomic_read(&sip->credit_status) == RECALC_CREDIT_ENABLE && force == 0)
 		return 1;
 
 	atomic_set(&sip->credit_status, RECALC_CREDIT_ENABLE);
+	/* try again if the abs_credit is not received, or can not be requested */
+	mod_delayed_work(sip->epub->esp_wkq, &sip->credit_work, msecs_to_jiffies(2000));
+
         ret = sip_send_recalc_credit(sip->epub);
 	if (ret) {
 		esp_dbg(ESP_DBG_ERROR, "%s error %d", __func__, ret);
 		return ret;
 	}
-	/*setup a timer for handle the abs_credit not receive */
-	mod_timer(&sip->credit_timer, jiffies + msecs_to_jiffies(2000));
-	
+
 	esp_dbg(ESP_SHOW, "rcc");
 
 	return ret;
@@ -265,7 +259,7 @@ static void sip_recalc_credit_release(struct esp_sip *sip)
 
 	if (atomic_read(&sip->credit_status) == RECALC_CREDIT_ENABLE) {
 		atomic_set(&sip->credit_status, RECALC_CREDIT_DISABLE);
-		timer_delete_sync(&sip->credit_timer);
+		cancel_delayed_work(&sip->credit_work);
 	} else
 		esp_dbg(ESP_SHOW, "maybe bogus credit");
 }
@@ -1859,6 +1853,7 @@ struct esp_sip * sip_attach(struct esp_pub *epub)
         mutex_init(&sip->rx_mtx);
         skb_queue_head_init(&sip->rxq);
         INIT_WORK(&sip->rx_process_work, sip_rxq_process);
+	INIT_DELAYED_WORK(&sip->credit_work, sip_recalc_credit_timeout);
 
         sip->epub = epub;
 	atomic_set(&sip->noise_floor, -96);
@@ -1938,6 +1933,7 @@ void sip_detach(struct esp_sip *sip)
 
                 /* disable irq here */
                 sif_disable_irq(sip->epub);
+                cancel_delayed_work_sync(&sip->credit_work);
 
 #ifdef ESP_NO_MAC80211
                 unregister_netdev(sip->epub->net_dev);
@@ -1974,6 +1970,7 @@ void sip_detach(struct esp_sip *sip)
                 sif_disable_target_interrupt(sip->epub);
                 atomic_set(&sip->state, SIP_STOP);
                 sif_disable_irq(sip->epub);
+                cancel_delayed_work_sync(&sip->credit_work);
 
                 if (sip->rawbuf)
                         kfree(sip->rawbuf);

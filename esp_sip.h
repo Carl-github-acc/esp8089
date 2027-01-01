@@ -101,7 +101,7 @@ struct esp_sip {
         u8 credit_to_reserve;
 	
 	atomic_t credit_status;
-	struct timer_list credit_timer;
+	struct delayed_work credit_work;
 
 	atomic_t noise_floor;
 
